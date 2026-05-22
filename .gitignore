@@ -1,0 +1,24 @@
+# Bỏ qua thư mục môi trường Python
+venv/
+env/
+.env/
+miniconda3/
+
+# Bỏ qua dữ liệu (rất nặng)
+data/
+*.h5
+*.npz
+*.npy
+
+# Bỏ qua file trọng số mô hình (pretrained weights)
+*.pth
+*.pt
+pretrained_ckpt/
+
+# Bỏ qua file rác của hệ thống
+__pycache__/
+*.pyc
+.DS_Store
+
+# Bỏ qua dataset
+data/
