@@ -35,6 +35,9 @@ parser.add_argument('--root_path', type=str,
                     default='../data/ACDC', help='Name of Experiment')
 parser.add_argument('--exp', type=str,
                     default='ACDC/Fully_Supervised', help='experiment_name')
+parser.add_argument('--output_path', type=str,
+                    default=os.path.expanduser('~/model_results'),
+                    help='Root output directory (default: ~/model_results)')
 parser.add_argument('--model', type=str,
                     default='mambaunet', help='model_name')
 parser.add_argument('--num_classes', type=int,  default=4,
@@ -91,9 +94,9 @@ def patients_to_slices(dataset, patiens_num):
     if "ACDC" in dataset:
         ref_dict = {"3": 68, "7": 136,
                     "14": 256, "21": 396, "28": 512, "35": 664, "140": 1312}
+        return ref_dict[str(patiens_num)]
     else:
-        print("Error")
-    return ref_dict[str(patiens_num)]
+        return None  # Synapse: use all data
 
 
 def train(args, snapshot_path):
@@ -106,20 +109,26 @@ def train(args, snapshot_path):
 
     # model = net_factory(net_type=args.model, in_chns=1, class_num=num_classes)
 
-
-
-
     model = VIM_seg(config, img_size=args.patch_size,
                      num_classes=args.num_classes).cuda()
     model.load_from(config)
 
-
-
-
-    db_train = BaseDataSets(base_dir=args.root_path, split="train", num=labeled_slice, transform=transforms.Compose([
-        RandomGenerator(args.patch_size)
-    ]))
-    db_val = BaseDataSets(base_dir=args.root_path, split="val")
+    # Auto-detect dataset type: Synapse or ACDC
+    if "Synapse" in args.root_path or "synapse" in args.root_path:
+        print("==> Using Synapse dataset loader")
+        db_train = BaseDataSets_Synapse(
+            base_dir=os.path.dirname(args.root_path) if 'train_npz' in args.root_path else args.root_path,
+            split="train", num=labeled_slice,
+            transform=transforms.Compose([RandomGenerator(args.patch_size)]))
+        db_val = BaseDataSets_Synapse(
+            base_dir=os.path.dirname(args.root_path) if 'train_npz' in args.root_path else args.root_path,
+            split="val")
+    else:
+        print("==> Using ACDC dataset loader")
+        db_train = BaseDataSets(
+            base_dir=args.root_path, split="train", num=labeled_slice,
+            transform=transforms.Compose([RandomGenerator(args.patch_size)]))
+        db_val = BaseDataSets(base_dir=args.root_path, split="val")
 
     def worker_init_fn(worker_id):
         random.seed(args.seed + worker_id)
@@ -208,8 +217,7 @@ def train(args, snapshot_path):
                     save_mode_path = os.path.join(snapshot_path,
                                                   'iter_{}_dice_{}.pth'.format(
                                                       iter_num, round(best_performance, 4)))
-                    save_best = os.path.join(snapshot_path,
-                                             '{}_best_model.pth'.format(args.model))
+                    save_best = os.path.join(snapshot_path, 'best_model.pth')
                     torch.save(model.state_dict(), save_mode_path)
                     torch.save(model.state_dict(), save_best)
 
@@ -228,6 +236,12 @@ def train(args, snapshot_path):
         if iter_num >= max_iterations:
             iterator.close()
             break
+
+    # Save last model
+    save_last = os.path.join(snapshot_path, 'last_model.pth')
+    torch.save(model.state_dict(), save_last)
+    logging.info("save last model to {}".format(save_last))
+
     writer.close()
     return "Training Finished!"
 
@@ -245,14 +259,20 @@ if __name__ == "__main__":
     torch.manual_seed(args.seed)
     torch.cuda.manual_seed(args.seed)
 
-    snapshot_path = "../model/{}_{}_labeled/{}".format(
-        args.exp, args.labeled_num, args.model)
+    snapshot_path = os.path.join(args.output_path, args.exp)
     if not os.path.exists(snapshot_path):
         os.makedirs(snapshot_path)
-    if os.path.exists(snapshot_path + '/code'):
-        shutil.rmtree(snapshot_path + '/code')
-    shutil.copytree('.', snapshot_path + '/code',
-                    shutil.ignore_patterns(['.git', '__pycache__']))
+
+    # Save train note with experiment parameters
+    with open(os.path.join(snapshot_path, 'train_note'), 'w') as f:
+        f.write('Experiment: {}\n'.format(args.exp))
+        f.write('Model: {}\n'.format(args.model))
+        f.write('Num classes: {}\n'.format(args.num_classes))
+        f.write('Max iterations: {}\n'.format(args.max_iterations))
+        f.write('Batch size: {}\n'.format(args.batch_size))
+        f.write('Base LR: {}\n'.format(args.base_lr))
+        f.write('Patch size: {}\n'.format(args.patch_size))
+        f.write('\nFull args:\n{}\n'.format(str(args)))
 
     logging.basicConfig(filename=snapshot_path+"/log.txt", level=logging.INFO,
                         format='[%(asctime)s.%(msecs)03d] %(message)s', datefmt='%H:%M:%S')
