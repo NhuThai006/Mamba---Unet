@@ -22,3 +22,18 @@ __pycache__/
 
 # Bỏ qua dataset
 data/
+
+# -----------------------------------
+# BỔ SUNG: Bỏ qua log và cấu hình lúc train
+# -----------------------------------
+log.txt
+train_note.txt
+train_config.txt
+*.log
+
+# -----------------------------------
+# BỔ SUNG: Bỏ qua kết quả dự đoán (ảnh y tế)
+# -----------------------------------
+*.nii.gz
+# Bỏ qua toàn bộ thư mục Mamba_UNet_rs
+Mamba_UNet_rs/
