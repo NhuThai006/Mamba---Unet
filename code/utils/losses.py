@@ -176,6 +176,127 @@ class FocalLoss(nn.Module):
             return loss.sum()
 
 
+# ============================================================
+# Adaptive Focal Loss — Dynamic Focal Loss (DFL) schedule
+# (Neurocomputing 2026)
+# ============================================================
+class AdaptiveFocalLoss(nn.Module):
+    """
+    Dynamic Focal Loss with a scheduled gamma parameter.
+
+    Gamma follows a polynomial epoch schedule (DFL, Neurocomputing 2026):
+
+        gamma(t) = gamma_0 + (gamma_final - gamma_0) * ((t - 1) / (T - 1))^rho
+
+    where t is the current epoch (1-indexed), T is the total number of
+    epochs, and rho controls the curvature of the transition.
+
+    Early in training (small t), gamma is low so every pixel receives a
+    meaningful gradient.  As training progresses, gamma ramps up and the
+    loss concentrates on hard boundary pixels, which directly improves
+    HD95.
+
+    Parameters
+    ----------
+    gamma_init : float
+        Starting gamma value gamma_0 (default: 0.0).
+    gamma_final : float
+        Final gamma value at the last epoch (default: 5.0).
+    epochs : int
+        Total number of training epochs T (must be >= 1).
+    rho : float
+        Exponent controlling schedule curvature (default: 2.0).
+        rho > 1 → slow ramp at first, accelerates later.
+        rho < 1 → fast ramp at first, decelerates later.
+        rho = 1 → linear interpolation.
+    alpha : float
+        Fixed balancing factor applied to all classes (default: 0.25).
+    num_classes : int
+        Number of segmentation classes (default: 9 for Synapse).
+    """
+
+    def __init__(self, gamma_init=0.0, gamma_final=5.0, epochs=1,
+                 rho=2.0, alpha=0.25, num_classes=9):
+        super(AdaptiveFocalLoss, self).__init__()
+
+        # Schedule parameters
+        self.gamma_init = gamma_init
+        self.gamma_final = gamma_final
+        self.epochs = max(epochs, 1)       # T >= 1 (safety clamp)
+        self.rho = rho
+
+        # Current gamma — will be updated by step() each epoch
+        self.gamma = gamma_init
+
+        self.num_classes = num_classes
+
+        # Fixed alpha balancing factor (scalar → broadcast to all pixels)
+        self.alpha = alpha
+
+    def forward(self, input, target):
+        """
+        Parameters
+        ----------
+        input : Tensor, shape (N, C, H, W)
+            Raw logits from the segmentation network.
+        target : Tensor, shape (N, H, W) or (N,)
+            Integer class labels.
+
+        Returns
+        -------
+        Tensor
+            Scalar focal loss value.
+        """
+        # Reshape: (N, C, H, W) → (N*H*W, C)
+        if input.dim() > 2:
+            input = input.view(input.size(0), input.size(1), -1)   # N, C, H*W
+            input = input.transpose(1, 2)                           # N, H*W, C
+            input = input.contiguous().view(-1, input.size(2))      # N*H*W, C
+        target = target.view(-1, 1)
+
+        # Compute per-pixel log-probabilities and probabilities
+        logpt = F.log_softmax(input, dim=1)
+        logpt = logpt.gather(1, target)
+        logpt = logpt.view(-1)
+        pt = logpt.data.exp()
+
+        # Focal loss: -alpha * (1 - pt)^gamma * log(pt)
+        loss = -self.alpha * (1 - pt) ** self.gamma * logpt
+
+        return loss.mean()
+
+    def step(self, current_epoch_t):
+        """
+        Update gamma according to the DFL polynomial schedule.
+
+        Call this at the **end** of each epoch (after all batches).
+
+        Parameters
+        ----------
+        current_epoch_t : int
+            Current epoch number, **1-indexed** (i.e. first epoch = 1).
+
+        Returns
+        -------
+        float
+            The updated gamma value.
+        """
+        t = current_epoch_t
+        T = self.epochs
+
+        if T <= 1:
+            # Single-epoch edge case: jump straight to gamma_final
+            self.gamma = self.gamma_final
+        else:
+            # gamma(t) = gamma_0 + (gamma_final - gamma_0) * ((t-1)/(T-1))^rho
+            # Clamp the ratio to [0, 1] for safety (e.g. if called past T)
+            ratio = min(max((t - 1) / (T - 1), 0.0), 1.0)
+            self.gamma = self.gamma_init + \
+                (self.gamma_final - self.gamma_init) * (ratio ** self.rho)
+
+        return self.gamma
+
+
 class DiceLoss(nn.Module):
     def __init__(self, n_classes):
         super(DiceLoss, self).__init__()

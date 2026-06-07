@@ -25,7 +25,7 @@ import torch.backends.cudnn as cudnn
 import torch.nn as nn
 import torch.optim as optim
 from scipy.ndimage import zoom
-from torch.nn.modules.loss import CrossEntropyLoss
+# [REPLACED] CrossEntropyLoss import removed — using AdaptiveFocalLoss instead
 from torch.utils.data import DataLoader
 from tqdm import tqdm
 from torchvision import transforms
@@ -158,7 +158,10 @@ def calculate_metric_percase(pred, gt):
 
     if pred.sum() > 0 and gt.sum() > 0:
         dice = medpy_metric.binary.dc(pred, gt) if _MEDPY_AVAILABLE else _simple_dice(pred, gt)
-        hd95 = medpy_metric.binary.hd95(pred, gt) if _MEDPY_AVAILABLE else 0.0
+        # HD95 disabled: medpy's 3D hausdorff is too slow for inline validation
+        # (caused training to exceed 20h server limit). Evaluate HD95 offline
+        # on saved checkpoints instead.
+        hd95 = 0.0
         return dice, hd95
     elif pred.sum() == 0 and gt.sum() == 0:
         # Both empty → perfect agreement
@@ -343,9 +346,25 @@ def trainer_synapse(args, model, snapshot_path):
         model = nn.DataParallel(model)
     model.train()
 
-    # ---- Loss functions ----
-    ce_loss = CrossEntropyLoss()
-    dice_loss = losses.DiceLoss(num_classes)
+    # ---- Training loop config (computed first — needed by loss scheduler) ----
+    max_epoch = max_iterations // len(trainloader) + 1
+
+    # ---- Loss function: Dynamic Focal Loss (DFL, Neurocomputing 2026) ----
+    adaptive_focal_loss = losses.AdaptiveFocalLoss(
+        gamma_init=0.0,        # gamma_0: start with no focal weighting
+        gamma_final=5.0,       # gamma ramps up to 5.0 by final epoch
+        epochs=max_epoch,      # T: total training epochs
+        rho=2.0,               # polynomial curvature (quadratic)
+        alpha=0.25,            # fixed class-balancing factor
+        num_classes=num_classes,
+    )
+    logging.info(
+        f"Using AdaptiveFocalLoss (DFL schedule): "
+        f"gamma_0={adaptive_focal_loss.gamma_init}, "
+        f"gamma_final={adaptive_focal_loss.gamma_final}, "
+        f"T={max_epoch}, rho={adaptive_focal_loss.rho}, "
+        f"alpha={adaptive_focal_loss.alpha}"
+    )
 
     # ---- Optimizer ----
     optimizer = optim.SGD(
@@ -356,7 +375,6 @@ def trainer_synapse(args, model, snapshot_path):
     )
 
     # ---- Training loop ----
-    max_epoch = max_iterations // len(trainloader) + 1
     iter_num = 0
     best_performance = 0.0
     best_iter = 0
@@ -375,10 +393,8 @@ def trainer_synapse(args, model, snapshot_path):
             # Forward pass
             outputs = model(image_batch)
 
-            # Compute loss: 0.5 * CE + 0.5 * Dice
-            loss_ce = ce_loss(outputs, label_batch[:].long())
-            loss_dice = dice_loss(outputs, label_batch.unsqueeze(1), softmax=True)
-            loss = 0.5 * loss_ce + 0.5 * loss_dice
+            # Compute loss: Adaptive Focal Loss (completely replaces CE + Dice)
+            loss = adaptive_focal_loss(outputs, label_batch[:].long())
 
             # Backward pass
             optimizer.zero_grad()
@@ -396,8 +412,7 @@ def trainer_synapse(args, model, snapshot_path):
             if iter_num % 50 == 0:
                 logging.info(
                     f'iteration {iter_num} : loss={loss.item():.4f}, '
-                    f'loss_ce={loss_ce.item():.4f}, '
-                    f'loss_dice={loss_dice.item():.4f}, '
+                    f'gamma={adaptive_focal_loss.gamma:.4f}, '
                     f'lr={lr_:.6f}'
                 )
 
@@ -466,6 +481,13 @@ def trainer_synapse(args, model, snapshot_path):
             # ---- Stop condition ----
             if iter_num >= max_iterations:
                 break
+
+        # ---- End-of-epoch: step the DFL gamma schedule ----
+        current_gamma = adaptive_focal_loss.step(epoch_num + 1)
+        logging.info(
+            f'[Epoch {epoch_num + 1}/{max_epoch}] DFL gamma schedule → '
+            f'gamma={current_gamma:.4f}'
+        )
 
         if iter_num >= max_iterations:
             iterator.close()
