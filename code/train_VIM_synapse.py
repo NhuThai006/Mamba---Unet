@@ -366,6 +366,10 @@ def trainer_synapse(args, model, snapshot_path):
         f"alpha={adaptive_focal_loss.alpha}"
     )
 
+    # ---- Dice Loss (for spatial overlap, especially small organs) ----
+    dice_loss = losses.DiceLoss(num_classes)
+    logging.info(f"Using Hybrid Loss: 0.5 * DFL + 0.5 * DiceLoss")
+
     # ---- Optimizer ----
     optimizer = optim.SGD(
         model.parameters(),
@@ -393,8 +397,10 @@ def trainer_synapse(args, model, snapshot_path):
             # Forward pass
             outputs = model(image_batch)
 
-            # Compute loss: Adaptive Focal Loss (completely replaces CE + Dice)
-            loss = adaptive_focal_loss(outputs, label_batch[:].long())
+            # Compute hybrid loss: 0.5 * DFL + 0.5 * Dice
+            loss_dfl = adaptive_focal_loss(outputs, label_batch[:].long())
+            loss_dice = dice_loss(outputs, label_batch.unsqueeze(1), softmax=True)
+            loss = 0.5 * loss_dfl + 0.5 * loss_dice
 
             # Backward pass
             optimizer.zero_grad()
@@ -412,6 +418,8 @@ def trainer_synapse(args, model, snapshot_path):
             if iter_num % 50 == 0:
                 logging.info(
                     f'iteration {iter_num} : loss={loss.item():.4f}, '
+                    f'loss_dfl={loss_dfl.item():.4f}, '
+                    f'loss_dice={loss_dice.item():.4f}, '
                     f'gamma={adaptive_focal_loss.gamma:.4f}, '
                     f'lr={lr_:.6f}'
                 )

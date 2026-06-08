@@ -112,6 +112,52 @@ def worker_init_fn(worker_id):
 
 
 # ============================================================
+# In-memory Split Data
+# ============================================================
+def load_and_split_data_in_memory(train_txt_path):
+    """
+    Đọc file train.txt, gom nhóm slice theo case và chia thành tập train/val in-memory.
+    Không ghi file ra ổ cứng. Trả về 2 lists chứa text các slices.
+    """
+    with open(train_txt_path, 'r', encoding='utf-8') as f:
+        lines = f.readlines()
+        
+    cases = []
+    slices_by_case = {}
+    
+    for line in lines:
+        line = line.strip()
+        if not line:
+            continue
+            
+        case_id = line[:8]
+        if case_id not in slices_by_case:
+            cases.append(case_id)
+            slices_by_case[case_id] = []
+            
+        slices_by_case[case_id].append(line)
+        
+    total_cases = len(cases)
+    
+    train_cases = cases[:14]
+    val_cases = cases[14:]
+    
+    train_slices = []
+    for c in train_cases:
+        train_slices.extend(slices_by_case[c])
+        
+    val_slices = []
+    for c in val_cases:
+        val_slices.extend(slices_by_case[c])
+        
+    print(f"[In-memory Split] Total cases: {total_cases}")
+    print(f"[In-memory Split] Train: {len(train_cases)} cases -> {len(train_slices)} slices")
+    print(f"[In-memory Split] Val: {len(val_cases)} cases -> {len(val_slices)} slices")
+    
+    return train_slices, val_slices, val_cases, slices_by_case
+
+
+# ============================================================
 # Dataset Class
 # ============================================================
 class SynapseDataset(Dataset):
@@ -171,17 +217,23 @@ class SynapseDataset(Dataset):
                 "could not be imported. Install it or use transform=RandomGenerator."
             )
 
-        # Load split file
+        # Load and split data from train.txt directly in RAM
+        train_txt_path = os.path.join(self._base_dir, "train.txt")
+        train_slices, val_slices, val_cases, val_slices_by_case = load_and_split_data_in_memory(train_txt_path)
+
         if self.split == "train":
-            split_file = os.path.join(self._base_dir, "train_slices.txt")
-            with open(split_file, "r") as f:
-                self.sample_list = [line.strip() for line in f if line.strip()]
+            self.sample_list = train_slices
         elif self.split == "val":
-            split_file = os.path.join(self._base_dir, "val.txt")
+            # Use volumetric validation by default to avoid crashing train_VIM_synapse.py
+            # If 2D slices are needed for validation, change this to: self.sample_list = val_slices
+            self.sample_list = val_cases
+            self.val_slices_by_case = val_slices_by_case
+        elif self.split == "test":
+            split_file = os.path.join(self._base_dir, "test_vol.txt")
             with open(split_file, "r") as f:
                 self.sample_list = [line.strip() for line in f if line.strip()]
         else:
-            raise ValueError(f"Unknown split: {self.split}. Use 'train' or 'val'.")
+            raise ValueError(f"Unknown split: {self.split}. Use 'train', 'val', or 'test'.")
 
         # Optional truncation for debugging
         if num is not None and self.split == "train":
@@ -201,7 +253,20 @@ class SynapseDataset(Dataset):
             data = np.load(path)
             image = data["image"]   # (H, W) float32
             label = data["label"]   # (H, W) int
-        else:
+            
+        elif self.split == "val":
+            # Stack 2D slices dynamically into a 3D volume for validation loop
+            slices_for_case = self.val_slices_by_case[case]
+            images_3d, labels_3d = [], []
+            for slice_name in slices_for_case:
+                path = os.path.join(self._base_dir, "train_npz", f"{slice_name}.npz")
+                data = np.load(path)
+                images_3d.append(data["image"])
+                labels_3d.append(data["label"])
+            image = np.stack(images_3d, axis=0) # (D, H, W) float32
+            label = np.stack(labels_3d, axis=0) # (D, H, W) int
+            
+        else: # test
             # Load 3D volume from .npy.h5
             path = os.path.join(self._base_dir, "test_vol_h5", f"{case}.npy.h5")
             h5f = h5py.File(path, "r")
