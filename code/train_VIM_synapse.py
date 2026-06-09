@@ -60,8 +60,10 @@ parser = argparse.ArgumentParser(
 parser.add_argument('--root_path', type=str,
                     default='../data/Synapse',
                     help='Path to Synapse dataset root '
-                         '(must contain train_npz/, test_vol_h5/, '
-                         'train_slices.txt, val.txt)')
+                         '(must contain train_npz/, test_vol_h5/)')
+parser.add_argument('--list_dir', type=str,
+                    default='../data/Synapse',
+                    help='Path to the directory containing list files like train.txt')
 parser.add_argument('--exp', type=str,
                     default='Mamba_UNet_Synapse',
                     help='Experiment name (used for snapshot directory)')
@@ -319,10 +321,12 @@ def trainer_synapse(args, model, snapshot_path):
     # ---- Load Training Data ----
     db_train = SynapseDataset(
         base_dir=args.root_path,
+        list_dir=args.list_dir,
         split="train",
         transform=transforms.Compose([
             RandomGenerator(output_size=args.patch_size)
         ]),
+        train_file_name="train.txt", # Change this if your file is named train_vol.txt
     )
 
     trainloader = DataLoader(
@@ -337,7 +341,9 @@ def trainer_synapse(args, model, snapshot_path):
     # ---- Load Validation Data (3D volumes) ----
     db_val = SynapseDataset(
         base_dir=args.root_path,
+        list_dir=args.list_dir,
         split="val",
+        train_file_name="train.txt", # Change this if your file is named train_vol.txt
     )
     logging.info(f"Training samples: {len(db_train)}, Validation volumes: {len(db_val)}")
 

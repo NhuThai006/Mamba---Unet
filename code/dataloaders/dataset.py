@@ -194,13 +194,17 @@ class SynapseDataset(Dataset):
     def __init__(
         self,
         base_dir=None,
+        list_dir=None,
         split="train",
         num=None,
         transform=None,
         ops_weak=None,
         ops_strong=None,
+        train_file_name="train.txt",
+        test_file_name="test_vol.txt"
     ):
         self._base_dir = base_dir
+        self._list_dir = list_dir if list_dir is not None else base_dir
         self.sample_list = []
         self.split = split
         self.transform = transform
@@ -217,8 +221,13 @@ class SynapseDataset(Dataset):
                 "could not be imported. Install it or use transform=RandomGenerator."
             )
 
-        # Load and split data from train.txt directly in RAM
-        train_txt_path = os.path.join(self._base_dir, "train.txt")
+        # Load and split data from train.txt (or dynamic file name) directly in RAM
+        train_txt_path = os.path.join(self._list_dir, train_file_name)
+        
+        # Safely handle missing file by giving a clear error message
+        if not os.path.exists(train_txt_path):
+            raise FileNotFoundError(f"Training list file not found: {train_txt_path}. Please provide correct 'list_dir' and 'train_file_name'.")
+
         train_slices, val_slices, val_cases, val_slices_by_case = load_and_split_data_in_memory(train_txt_path)
 
         if self.split == "train":
@@ -229,7 +238,9 @@ class SynapseDataset(Dataset):
             self.sample_list = val_cases
             self.val_slices_by_case = val_slices_by_case
         elif self.split == "test":
-            split_file = os.path.join(self._base_dir, "test_vol.txt")
+            split_file = os.path.join(self._list_dir, test_file_name)
+            if not os.path.exists(split_file):
+                raise FileNotFoundError(f"Test list file not found: {split_file}")
             with open(split_file, "r") as f:
                 self.sample_list = [line.strip() for line in f if line.strip()]
         else:
